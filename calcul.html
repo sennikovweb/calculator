@@ -1,0 +1,184 @@
+<!DOCTYPE html>
+<html lang="ru">
+<head>
+<meta charset="UTF-8">
+<title>Точный STL калькулятор веса</title>
+<style>
+body {
+  font-family: Arial, sans-serif;
+  background: #f0f2f5;
+  display: flex;
+  justify-content: center;
+  align-items: center;
+  height: 100vh;
+}
+.calculator {
+  background: white;
+  padding: 25px 35px;
+  border-radius: 15px;
+  box-shadow: 0 8px 20px rgba(0,0,0,0.1);
+  text-align: center;
+  width: 400px;
+}
+h1 {
+  margin-bottom: 20px;
+  font-size: 22px;
+}
+input, select, button {
+  width: 100%;
+  padding: 10px;
+  margin: 10px 0;
+  border-radius: 8px;
+  border: 1px solid #ccc;
+  font-size: 16px;
+}
+button {
+  background: #4CAF50;
+  color: white;
+  border: none;
+  cursor: pointer;
+}
+button:hover {
+  background: #45a049;
+}
+#result {
+  margin-top: 20px;
+  font-weight: bold;
+  font-size: 18px;
+}
+</style>
+</head>
+<body>
+<div class="calculator">
+  <h1>Точный STL Калькулятор веса</h1>
+  <input type="file" id="stlFile" accept=".stl">
+  <select id="material">
+    <option value="1.20">PETG (г/см³)</option>
+    <option value="1.25">TPU (г/см³)</option>
+    <option value="1.24">PLA (г/см³)</option>
+  </select>
+  <button id="calculateBtn">Рассчитать вес</button>
+  <div id="result"></div>
+</div>
+
+<script type="module">
+import * as THREE from 'https://cdn.jsdelivr.net/npm/three@0.152.2/build/three.module.js';
+
+class STLLoader {
+  parse(buffer) {
+    const geometry = new THREE.BufferGeometry();
+    const reader = new DataView(buffer);
+    const text = new TextDecoder().decode(buffer.slice(0, 80));
+    if (text.includes('solid')) {
+      // ASCII STL
+      const str = new TextDecoder().decode(buffer);
+      const verts = [];
+      const regex = /vertex\s+([-\d.e]+)\s+([-\d.e]+)\s+([-\d.e]+)/g;
+      let match;
+      while ((match = regex.exec(str)) !== null) {
+        verts.push(parseFloat(match[1]), parseFloat(match[2]), parseFloat(match[3]));
+      }
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    } else {
+      // бинарный STL
+      const faces = reader.getUint32(80, true);
+      const verts = [];
+      let offset = 84;
+      for (let i = 0; i < faces; i++) {
+        offset += 12; // нормаль
+        for (let j = 0; j < 3; j++) {
+          verts.push(reader.getFloat32(offset, true));
+          offset += 4;
+          verts.push(reader.getFloat32(offset, true));
+          offset += 4;
+          verts.push(reader.getFloat32(offset, true));
+          offset += 4;
+        }
+        offset += 2; // атрибут
+      }
+      geometry.setAttribute('position', new THREE.Float32BufferAttribute(verts, 3));
+    }
+    return geometry;
+  }
+}
+
+// Функция для вычисления площади треугольников
+function calculateSurfaceArea(pos) {
+  let area = 0;
+  for (let i = 0; i < pos.length; i += 9) {
+    const ax = pos[i], ay = pos[i+1], az = pos[i+2];
+    const bx = pos[i+3], by = pos[i+4], bz = pos[i+5];
+    const cx = pos[i+6], cy = pos[i+7], cz = pos[i+8];
+
+    const ab = new THREE.Vector3(bx-ax, by-ay, bz-az);
+    const ac = new THREE.Vector3(cx-ax, cy-ay, cz-az);
+    const cross = new THREE.Vector3().crossVectors(ab, ac);
+    area += 0.5 * cross.length();
+  }
+  return area / 1000; // мм² → см²
+}
+
+// Функция для вычисления объёма треугольников
+function calculateVolume(pos) {
+  let volume = 0;
+  for (let i = 0; i < pos.length; i += 9) {
+    const ax = pos[i], ay = pos[i+1], az = pos[i+2];
+    const bx = pos[i+3], by = pos[i+4], bz = pos[i+5];
+    const cx = pos[i+6], cy = pos[i+7], cz = pos[i+8];
+    volume += (ax*(by*cz - bz*cy) - ay*(bx*cz - bz*cx) + az*(bx*cy - by*cx))/6;
+  }
+  return Math.abs(volume) / 1000; // мм³ → см³
+}
+
+document.getElementById('calculateBtn').addEventListener('click', () => {
+  const fileInput = document.getElementById('stlFile');
+  const file = fileInput.files[0];
+  if (!file) {
+    alert('Выберите STL файл');
+    return;
+  }
+
+  const density = parseFloat(document.getElementById('material').value);
+  const perimeters = 2;
+  const wallThickness = 0.42; // мм
+  const infillPercent = 0.15; // 15%
+  const layerHeight = 0.2; // мм
+
+  const reader = new FileReader();
+  reader.onload = function(e) {
+    const arrayBuffer = e.target.result;
+    const loader = new STLLoader();
+    let geometry;
+    try {
+      geometry = loader.parse(arrayBuffer);
+    } catch (err) {
+      alert('Ошибка при чтении STL: ' + err);
+      return;
+    }
+
+    const pos = geometry.attributes.position.array;
+    if (!pos || pos.length === 0) {
+      alert('Не удалось прочитать вершины STL.');
+      return;
+    }
+
+    const surfaceArea = calculateSurfaceArea(pos); // см²
+    const volume = calculateVolume(pos); // см³
+
+    // Объём стенок: площадь поверхности * толщина стенки * количество периметров
+    const wallVolume = surfaceArea * wallThickness * perimeters;
+
+    // Объём заполнения
+    const infillVolume = volume * infillPercent;
+
+    const totalVolume = wallVolume + infillVolume; // см³
+    const weight = totalVolume * density;
+
+    document.getElementById('result').innerText = `Вес модели: ${weight.toFixed(2)} г`;
+  };
+
+  reader.readAsArrayBuffer(file);
+});
+</script>
+</body>
+</html>
